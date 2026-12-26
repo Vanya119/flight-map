@@ -8,6 +8,7 @@ import { dateLabel, esc, km, num, plural, todayIso } from './format.ts';
 import { confirmDialog, haptic, initTelegram, setBack } from './telegram.ts';
 import { deleteTrip, loadTrips, saveTrip } from './storage.ts';
 import { openForm, placeNote } from './form.ts';
+import { updateIfStale } from './update.ts';
 
 type Tab = 'map' | 'list' | 'stats';
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -365,3 +366,10 @@ async function start() {
 }
 goHome();
 start();
+
+// Обновляемся только на главном экране, чтобы не прервать заполнение формы.
+const checkUpdate = () => updateIfStale(() => modeId === null);
+checkUpdate();
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') checkUpdate();
+});
