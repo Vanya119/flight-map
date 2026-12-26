@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { computeStats, continentOf, distance, isPlanned } from '../src/stats.ts';
+import { duration, esc, normalize, plural } from '../src/format.ts';
+import type { Country, Flight, Place } from '../src/types.ts';
+
+const raw = JSON.parse(readFileSync(new URL('../src/data/places.json', import.meta.url), 'utf8'));
+const places = new Map<string, Place>(raw.cities.map((c: any) => [c[0], {
+  code: c[0], name: c[1], nameEn: c[2], country: c[3], lat: c[4], lon: c[5], weight: c[6], airports: c[7],
+}]));
+const countries = new Map<string, Country>(Object.entries(raw.countries).map(([k, v]: any) => [k, {
+  name: v[0], isoNum: v[1], continent: v[2], counted: v[3] === 1,
+}]));
+const dict = { places, countries };
+const f = (id: string, from: string, to: string, date: string): Flight => ({ id, from, to, date });
+const near = (a: number, b: number, tolerance: number) => assert.ok(Math.abs(a - b) < tolerance, `${a} ≈ ${b}`);
+
+test('расстояния совпадают с известными', () => {
+  near(distance(places.get('MOW')!, places.get('LED')!), 634, 10);
+  near(distance(places.get('MOW')!, places.get('SHA')!), 6820, 40);
+  near(distance({ lat: 0, lon: 179 }, { lat: 0, lon: -179 }), 222.4, 1);
+});
+
+test('статистика за всё время и за год', () => {
+  const list = [f('1', 'MOW', 'LED', '2023-05-01'), f('2', 'LED', 'SHA', '2025-07-10'), f('3', 'SHA', 'TYO', '2025-07-20')];
+  const all = computeStats(list, null, dict);
+  assert.equal(all.flights, 3);
+  assert.equal(all.cities.length, 4);
+  assert.equal(all.countriesCounted, 3);
+  assert.deepEqual(all.continents.sort(), ['AS', 'EU']);
+  assert.deepEqual(all.buckets.map((b) => [b.label, b.flights]), [['2023', 1], ['2024', 0], ['2025', 2]]);
+  near(all.buckets.reduce((s, b) => s + b.km, 0), all.km, 0.001);
+  const y = computeStats(list, '2025', dict);
+  assert.equal(y.flights, 2);
+  assert.equal(y.buckets.length, 12);
+  assert.equal(y.buckets[6].flights, 2);
+});
+
+test('пустая статистика не ломается', () => {
+  const s = computeStats([], null, dict);
+  assert.equal(s.km, 0);
+  assert.deepEqual(s.buckets, []);
+});
+
+test('континенты России и список 195 стран', () => {
+  assert.equal(continentOf(places.get('VVO')!, countries.get('RU')), 'AS');
+  assert.equal(continentOf(places.get('LED')!, countries.get('RU')), 'EU');
+  assert.ok([...countries.values()].filter((c) => c.counted).length <= 195);
+});
+
+test('сегодняшний полёт уже считается, завтрашний нет', () => {
+  assert.equal(isPlanned(f('1', 'MOW', 'LED', '2026-01-01'), '2026-01-01'), false);
+  assert.equal(isPlanned(f('1', 'MOW', 'LED', '2026-01-02'), '2026-01-01'), true);
+});
+
+test('форматирование', () => {
+  assert.deepEqual([1, 2, 5, 11, 21, 112].map((n) => plural(n, 'а', 'б', 'в')), ['а', 'б', 'в', 'в', 'а', 'в']);
+  assert.equal(duration(1.999), '2\u00a0ч');
+  assert.equal(normalize('Орёл'), 'орел');
+  assert.equal(normalize('Йошкар-Ола'), 'йошкар-ола');
+  assert.equal(normalize('São Paulo'), 'sao paulo');
+  assert.equal(esc('<b>"&'), '&lt;b&gt;&quot;&amp;');
+});
