@@ -1,8 +1,8 @@
-import type { Flight } from './types.ts';
+import type { ModeId, Trip } from './types.ts';
 import { hasCloud, tg } from './telegram.ts';
 
-// Один полёт = один ключ. В CloudStorage до 1024 ключей на пользователя.
-const PREFIX = 'f_';
+// Одна поездка = один ключ. В CloudStorage до 1024 ключей на пользователя, общих для обоих разделов.
+const PREFIX: Record<ModeId, string> = { plane: 'f_', train: 't_' };
 const CHUNK = 100;
 
 type Cb<T> = (error: string | Error | null, result?: T) => void;
@@ -39,7 +39,7 @@ const local: Driver = {
 
 const driver = () => (hasCloud() ? cloud : local);
 
-function parse(id: string, value: string): Flight | null {
+function parse(id: string, value: string): Trip | null {
   try {
     const f = JSON.parse(value);
     return typeof f.from === 'string' && typeof f.to === 'string' && /^\d{4}-\d\d-\d\d$/.test(f.date)
@@ -50,18 +50,20 @@ function parse(id: string, value: string): Flight | null {
   }
 }
 
-export async function loadFlights(): Promise<Flight[]> {
+export async function loadTrips(): Promise<Record<ModeId, Trip[]>> {
   const d = driver();
-  const keys = (await d.keys()).filter((k) => k.startsWith(PREFIX));
+  const keys = (await d.keys()).filter((k) => Object.values(PREFIX).some((p) => k.startsWith(p)));
   const chunks: string[][] = [];
   for (let i = 0; i < keys.length; i += CHUNK) chunks.push(keys.slice(i, i + CHUNK));
-  const parts = await Promise.all(chunks.map((c) => d.get(c)));
-  return parts
-    .flatMap((p) => Object.entries(p))
-    .map(([k, v]) => parse(k.slice(PREFIX.length), v))
-    .filter((f): f is Flight => f !== null);
+  const entries = (await Promise.all(chunks.map((c) => d.get(c)))).flatMap((p) => Object.entries(p));
+  const pick = (mode: ModeId) =>
+    entries
+      .filter(([k]) => k.startsWith(PREFIX[mode]))
+      .map(([k, v]) => parse(k.slice(PREFIX[mode].length), v))
+      .filter((t): t is Trip => t !== null);
+  return { plane: pick('plane'), train: pick('train') };
 }
 
-export const saveFlight = ({ id, ...rest }: Flight) => driver().set(PREFIX + id, JSON.stringify(rest));
-export const deleteFlight = (id: string) => driver().remove(PREFIX + id);
+export const saveTrip = (mode: ModeId, { id, ...rest }: Trip) => driver().set(PREFIX[mode] + id, JSON.stringify(rest));
+export const deleteTrip = (mode: ModeId, id: string) => driver().remove(PREFIX[mode] + id);
 export const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);

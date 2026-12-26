@@ -15,7 +15,7 @@ const CONTINENTS: [string, LonLat][] = [
   ['ЮЖНАЯ АМЕРИКА', [-60, -14]], ['АВСТРАЛИЯ', [134, -25]], ['АНТАРКТИДА', [40, -80]],
 ];
 const MIN_ZOOM = 0.8;
-const MAX_ZOOM = 9;
+const MAX_ZOOM = 30;
 const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 const ease = (t: number) => (t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2);
@@ -58,6 +58,9 @@ export class Globe {
   private projection = geoOrthographic().clipAngle(90).precision(0.4);
   private low = parseWorld(low);
   private high: World | null = null;
+  /** Цвет линий как «r,g,b» и значок, который едет по новому маршруту. */
+  private look = { color: '43,140,255', icon: 'plane' as 'plane' | 'train', maxZoom: 1 };
+  private idle = false;
   private slowFrames = 0;
   private width = 0;
   private height = 0;
@@ -97,6 +100,18 @@ export class Globe {
       .catch(() => {});
   }
 
+  setLook(color: string, icon: 'plane' | 'train', maxZoom: number) {
+    this.look = { color, icon, maxZoom };
+    this.redraw();
+  }
+
+  /** На стартовом экране планета медленно вращается сама. */
+  setIdle(idle: boolean) {
+    this.idle = idle && !this.calm;
+    if (idle) this.flyTo([this.center[0], 30], 1, 600);
+    this.redraw();
+  }
+
   setInsets(top: number, bottom: number) {
     this.insets = { top, bottom };
     this.redraw();
@@ -130,14 +145,19 @@ export class Globe {
       z += Math.sin(lat);
     }
     const deg = 180 / Math.PI;
-    this.flyTo([Math.atan2(y, x) * deg, clamp(Math.atan2(z, Math.hypot(x, y)) * deg - 8, -60, 60)], 1, 900);
+    const middle: LonLat = [Math.atan2(y, x) * deg, clamp(Math.atan2(z, Math.hypot(x, y)) * deg, -75, 75)];
+    // Короткие поездки на поезде без приближения превратились бы в точку.
+    const reach = Math.min(Math.max(...this.pins.map((p) => geoDistance(at(p), middle)), 0.02), Math.PI / 2);
+    const zoom = clamp(0.45 / Math.sin(reach), 1, this.look.maxZoom);
+    if (zoom < 1.3) middle[1] = clamp(middle[1] - 8, -60, 60);
+    this.flyTo(middle, zoom, 900);
   }
 
   /** Показать маршрут: подлететь к нему и прочертить линию. */
   playRoute(route: Route) {
     const angle = geoDistance(at(route.from), at(route.to));
     const middle = geoInterpolate(at(route.from), at(route.to))(0.5) as LonLat;
-    this.flyTo(middle, clamp(0.55 / Math.sin(Math.max(angle / 2, 0.05)), 1, 4), 1000);
+    this.flyTo(middle, clamp(0.55 / Math.sin(Math.max(angle / 2, 0.02)), 1, Math.max(4, this.look.maxZoom)), 1000);
     if (!this.calm) this.drawing = { route, start: performance.now() + 700, ms: 1800 };
     this.redraw();
   }
@@ -279,6 +299,9 @@ export class Globe {
       const decay = Math.exp(-dt / 320);
       this.velocity = [this.velocity[0] * decay, this.velocity[1] * decay];
       animating = true;
+    } else if (this.idle && !this.pointers.size) {
+      this.center = [((this.center[0] + dt * 0.004 + 180) % 360) - 180, this.center[1]];
+      animating = true;
     }
     if (this.drawing) {
       if (now > this.drawing.start + this.drawing.ms) this.drawing = null;
@@ -390,11 +413,11 @@ export class Globe {
       ctx.beginPath();
       path(g);
       ctx.setLineDash([]);
-      ctx.strokeStyle = 'rgba(31,132,255,.22)';
+      ctx.strokeStyle = `rgba(${this.look.color},.22)`;
       ctx.lineWidth = 8;
       ctx.stroke();
       ctx.setLineDash(dash);
-      ctx.strokeStyle = '#2b8cff';
+      ctx.strokeStyle = `rgb(${this.look.color})`;
       ctx.lineWidth = 2.6;
       ctx.stroke();
       ctx.setLineDash([]);
@@ -413,17 +436,26 @@ export class Globe {
       const pos = this.project(head);
       const next = this.projection(point(Math.min(1, t + 0.01)));
       const prev = this.projection(point(Math.max(0, t - 0.01)));
-      if (pos && next && prev) this.drawPlane(pos, Math.atan2(next[1] - prev[1], next[0] - prev[0]));
+      if (pos && next && prev) this.drawVehicle(pos, Math.atan2(next[1] - prev[1], next[0] - prev[0]));
     }
   }
 
-  private drawPlane([x, y]: [number, number], angle: number) {
+  private drawVehicle([x, y]: [number, number], angle: number) {
     const { ctx } = this;
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(angle);
     ctx.fillStyle = '#fff';
-    ctx.fill(new Path2D('M12 0c0-1.2-1.4-1.8-2.8-1.8H4L-1.5-10H-4l2.6 8.2h-5L-8.800-4.800H-10.800L-9.200 0-10.800 4.800H-8.800L-6.400 1.800h5L-4 10h2.500L4 1.800h5.200C10.600 1.800 12 1.200 12 0Z'));
+    if (this.look.icon === 'plane')
+      ctx.fill(new Path2D('M12 0c0-1.2-1.4-1.8-2.8-1.8H4L-1.5-10H-4l2.6 8.2h-5L-8.8-4.8H-10.8L-9.2 0-10.8 4.8H-8.8L-6.4 1.8h5L-4 10h2.5L4 1.8h5.2C10.6 1.8 12 1.2 12 0Z'));
+    else {
+      // Состав: головной вагон с кабиной и два прицепных
+      ctx.beginPath();
+      ctx.roundRect(1, -4, 14, 8, [2, 6, 6, 2]);
+      ctx.roundRect(-12, -4, 11, 8, 2);
+      ctx.roundRect(-25, -4, 11, 8, 2);
+      ctx.fill();
+    }
     ctx.restore();
   }
 

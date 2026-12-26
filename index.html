@@ -4,24 +4,26 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <meta name="theme-color" content="#070b14" />
-    <meta name="description" content="Личная карта полётов: маршруты на планете и статистика" />
+    <meta name="description" content="Личная карта полётов и поездок на поезде: маршруты на планете и статистика" />
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
-    <title>Моя карта полётов</title>
+    <title>Мои путешествия</title>
   </head>
   <body>
-    <canvas id="globe" aria-label="Планета с маршрутами полётов"></canvas>
+    <canvas id="globe" aria-label="Планета с маршрутами"></canvas>
     <header id="top">
-      <h1 id="title">Моя карта</h1>
+      <button id="home" aria-label="К выбору транспорта"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg></button>
+      <h1 id="title"></h1>
       <div id="years" role="group" aria-label="Период"></div>
     </header>
     <main id="page" hidden></main>
     <div id="summary"></div>
     <nav id="tabs" aria-label="Разделы">
       <button data-tab="map"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18" /></svg>Карта</button>
-      <button data-tab="list"><svg viewBox="0 0 24 24"><path d="M10.500 13.500 3 11l1.500-1.500 7 .5L16 5.500c1-1 3-1.500 3.500-1s0 2.500-1 3.500L14 12.500l.5 7L13 21l-2.500-7.500Zm0 0L6.500 17.500" /></svg>Полёты</button>
+      <button data-tab="list"><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.500 6h.01M4.500 12h.01M4.500 18h.01" /></svg><span id="list-label"></span></button>
       <button data-tab="stats"><svg viewBox="0 0 24 24"><path d="M5 20v-7M12 20V4M19 20v-11" /></svg>Статистика</button>
-      <button id="add" aria-label="Добавить полёт"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg></button>
+      <button id="add" ><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg></button>
     </nav>
+    <section id="start" aria-labelledby="start-title"></section>
     <div id="form-root"></div>
     <div id="toast" role="status"></div>
     <script type="module" src="/src/main.ts"></script>

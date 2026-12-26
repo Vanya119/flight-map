@@ -50,7 +50,7 @@ const continentOf = (w, code) => {
 };
 
 // код -> [название, числовой ISO-код для карты, континент, 1 если входит в 195 стран]
-const used = new Set(cityRows.map((r) => r[3]));
+const used = new Set([...cityRows.map((r) => r[3]), 'MC']); // Монако нужно городам для поездов
 const worldByCode = new Map(world.map((w) => [w.cca2, w]));
 const countryMap = {};
 for (const c of countries) {

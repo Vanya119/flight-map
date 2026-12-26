@@ -1,28 +1,27 @@
 import './style.css';
-import type { Cabin, Flight, Place } from './types.ts';
+import type { ModeId, Place, Trip } from './types.ts';
 import { Globe, type Route } from './globe.ts';
-import { countries, places } from './places.ts';
-import {
-  EARTH_KM, MOON_KM, WORLD_COUNTRIES, achievements, computeStats, flightKm, isPlanned, yearsOf,
-  type Bucket, type Count, type Stats,
-} from './stats.ts';
-import { dateLabel, duration, esc, km, num, plural, todayIso } from './format.ts';
+import { countries, loadTrainDirectory, planeDirectory, type Directory } from './places.ts';
+import { WORLD_COUNTRIES, computeStats, isPlanned, tally, tripKm, yearsOf, type Bucket, type Dict } from './stats.ts';
+import { MODES, type Comparison } from './modes.ts';
+import { dateLabel, esc, km, num, plural, todayIso } from './format.ts';
 import { confirmDialog, haptic, initTelegram, setBack } from './telegram.ts';
-import { deleteFlight, loadFlights, saveFlight } from './storage.ts';
-import { CABINS, openForm } from './form.ts';
+import { deleteTrip, loadTrips, saveTrip } from './storage.ts';
+import { openForm, placeNote } from './form.ts';
 
 type Tab = 'map' | 'list' | 'stats';
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const dict = { places, countries };
 const CONTINENTS: Record<string, string> = {
   EU: 'Европа', AS: 'Азия', AF: 'Африка', NA: 'Северная Америка', SA: 'Южная Америка', OC: 'Австралия и Океания', AN: 'Антарктида',
 };
-const TITLES: Record<Tab, string> = { map: 'Моя карта', list: 'Мои полёты', stats: 'Статистика' };
 
-let flights: Flight[] = [];
+let store: Record<ModeId, Trip[]> = { plane: [], train: [] };
+let directories: Record<ModeId, Directory> | null = null;
+/** null означает стартовый экран. */
+let modeId: ModeId | null = null;
 let tab: Tab = 'map';
 let year: string | null = null;
-let metric: 'km' | 'flights' = 'km';
+let metric: 'km' | 'trips' = 'km';
 let picked: Place | null = null;
 let state: 'loading' | 'error' | 'ready' = 'loading';
 
@@ -30,44 +29,87 @@ initTelegram();
 const globe = new Globe($<HTMLCanvasElement>('globe'));
 globe.onSelect = (place) => { picked = place; renderSummary(); };
 
-const past = () => { const t = todayIso(); return flights.filter((f) => !isPlanned(f, t)); };
-const inYear = (f: Flight) => !year || f.date.startsWith(year);
+const mode = () => MODES[modeId ?? 'plane'];
+const trips = () => (modeId ? store[modeId] : []);
+const placesOf = (id: ModeId) => directories?.[id].places ?? new Map<string, Place>();
+const places = () => placesOf(mode().id);
+const dictOf = (id: ModeId): Dict => ({ places: placesOf(id), countries, measure: MODES[id].measure });
+const dict = () => dictOf(mode().id);
+const pastOf = (list: Trip[]) => { const t = todayIso(); return list.filter((f) => !isPlanned(f, t)); };
+const inYear = (f: Trip) => !year || f.date.startsWith(year);
 const flag = (code: string) =>
   countries.get(code)?.isoNum ? String.fromCodePoint(...[...code].map((c) => 0x1f1a5 + c.charCodeAt(0))) : '';
 const word = {
-  flights: (n: number) => plural(n, 'полёт', 'полёта', 'полётов'),
   countries: (n: number) => plural(n, 'страна', 'страны', 'стран'),
   cities: (n: number) => plural(n, 'город', 'города', 'городов'),
 };
+const counted = (n: number) => `${num(n)} ${mode().count(n)}`;
 
+let toastTimer = 0;
 function toast(text: string) {
   const el = $('toast');
   el.textContent = text;
   el.classList.add('on');
-  setTimeout(() => el.classList.remove('on'), 2600);
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => el.classList.remove('on'), 2600);
 }
 
-const toRoute = (f: Flight): Route | null => {
-  const from = places.get(f.from);
-  const to = places.get(f.to);
+const toRoute = (f: Trip): Route | null => {
+  const from = places().get(f.from);
+  const to = places().get(f.to);
   return from && to ? { from, to, planned: isPlanned(f, todayIso()) } : null;
 };
 
 function updateGlobe() {
-  const shown = flights.filter(inYear);
   const visited = new Set<string>();
-  for (const f of past().filter(inYear))
+  for (const f of pastOf(trips()).filter(inYear))
     for (const c of [f.from, f.to]) {
-      const iso = countries.get(places.get(c)?.country ?? '')?.isoNum;
+      const iso = countries.get(places().get(c)?.country ?? '')?.isoNum;
       if (iso) visited.add(iso);
     }
-  globe.setData(shown.map(toRoute).filter((r): r is Route => r !== null), visited);
+  globe.setData(trips().filter(inYear).map(toRoute).filter((r): r is Route => r !== null), visited);
+}
+
+const ICONS: Record<ModeId, string> = {
+  plane: '<svg viewBox="0 0 24 24"><path d="M21.500 12c0-.9-1-1.500-2.200-1.500h-4L11 3H9l2 7.500H6.500L4.700 8H3l1 4-1 4h1.700l1.800-2.500H11L9 21h2l4.300-7.500h4c1.200 0 2.200-.6 2.200-1.500Z"/></svg>',
+  train: '<svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="M8 2.500h8a3.500 3.500 0 0 1 3.500 3.500v9a3.500 3.500 0 0 1-2.700 3.400l1.700 3.100h-2.200L14.700 18.500H9.300L7.700 21.500H5.500l1.700-3.100A3.500 3.500 0 0 1 4.500 15V6A3.500 3.500 0 0 1 8 2.500Zm-1.300 4v4.300h10.600V6.500H6.700Zm1.800 9.700a1.400 1.400 0 1 0 0-2.800 1.400 1.400 0 0 0 0 2.800Zm7 0a1.400 1.400 0 1 0 0-2.800 1.400 1.400 0 0 0 0 2.800Z"/></svg>',
+};
+
+function renderStart() {
+  const line = (id: ModeId) => {
+    if (state === 'loading') return 'Загружаю…';
+    const done = pastOf(store[id]);
+    if (!done.length) return store[id].length ? 'Скоро в путь' : 'Пока пусто';
+    const s = computeStats(done, null, dictOf(id));
+    return `${km(s.km)}<br>${s.trips} ${MODES[id].count(s.trips)}`;
+  };
+  $('start').innerHTML = `<h1 id="start-title">Мои путешествия</h1>
+    <div class="choices">${(['plane', 'train'] as const)
+      .map((id) => `<button class="choice" data-mode="${id}" ${state === 'ready' ? '' : 'disabled'}>${ICONS[id]}<strong>${MODES[id].texts.start}</strong><span>${line(id)}</span></button>`)
+      .join('')}</div>${
+      state === 'error' ? '<div class="failed"><p>Не удалось загрузить данные. Проверьте интернет.</p><button class="primary" data-retry>Повторить</button></div>' : ''}`;
 }
 
 function render() {
-  const years = yearsOf(flights);
+  document.body.dataset.mode = modeId ?? 'start';
+  document.body.dataset.tab = tab;
+  $('start').hidden = modeId !== null;
+  for (const id of ['top', 'summary', 'tabs']) $(id).hidden = modeId === null;
+  const page = $('page');
+  const pageScroll = page.scrollTop;
+  page.hidden = modeId === null || tab === 'map';
+  updateGlobe();
+  if (!modeId) {
+    renderStart();
+    return;
+  }
+
+  const { texts } = mode();
+  const years = yearsOf(trips());
   if (year && !years.includes(year)) year = null;
-  $('title').textContent = TITLES[tab];
+  $('title').textContent = tab === 'stats' ? 'Статистика' : texts.map;
+  $('list-label').textContent = texts.list;
+  $('add').setAttribute('aria-label', texts.add);
   const scrolled = $('years').scrollLeft;
   $('years').innerHTML = years.length
     ? [null, ...years]
@@ -79,50 +121,45 @@ function render() {
     if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
   });
-  document.body.dataset.tab = tab;
-  const page = $('page');
-  const pageScroll = page.scrollTop;
-  page.hidden = tab === 'map';
   if (tab === 'list') page.innerHTML = listHtml();
   if (tab === 'stats') page.innerHTML = statsHtml();
   page.scrollTop = pageScroll;
   renderSummary();
-  updateGlobe();
 }
 
 function renderSummary() {
+  if (!modeId) return;
   const el = $('summary');
-  if (state === 'loading') el.innerHTML = '<p>Загружаю полёты…</p>';
-  else if (state === 'error')
-    el.innerHTML = '<p>Не удалось загрузить полёты.</p><button class="primary" data-retry>Повторить</button>';
-  else if (!flights.length)
-    el.innerHTML = '<p>Добавьте первый полёт, и он появится на планете.</p><button class="primary" data-add>Добавить полёт</button>';
+  const { texts } = mode();
+  if (!trips().length)
+    el.innerHTML = `<p>${texts.emptyMap}</p><button class="primary" data-add>${texts.add}</button>`;
   else if (picked) {
-    const n = flights.filter((f) => inYear(f) && (f.from === picked!.code || f.to === picked!.code)).length;
-    el.innerHTML = `<div class="place"><strong>${esc(picked.name)}</strong><span>${flag(picked.country)} ${esc(countries.get(picked.country)?.name ?? '')} · ${n} ${word.flights(n)}</span></div>`;
+    const n = trips().filter((f) => inYear(f) && (f.from === picked!.code || f.to === picked!.code)).length;
+    el.innerHTML = `<div class="place"><strong>${esc(picked.name)}</strong><span>${flag(picked.country)} ${esc(placeNote(picked))} · ${counted(n)}</span></div>`;
   } else {
-    const s = computeStats(past(), year, dict);
-    el.innerHTML = `<button class="totals" data-goto="stats" aria-label="Открыть статистику"><strong>${km(s.km)}</strong><span>${s.flights} ${word.flights(s.flights)} · ${s.cities.length} ${word.cities(s.cities.length)} · ${s.countriesCounted} ${word.countries(s.countriesCounted)}</span></button>`;
+    const s = computeStats(pastOf(trips()), year, dict());
+    el.innerHTML = `<button class="totals" data-goto="stats"><strong>${km(s.km)}</strong><span>${counted(s.trips)} · ${s.cities.length} ${word.cities(s.cities.length)} · ${s.countriesCounted} ${word.countries(s.countriesCounted)}</span></button>`;
   }
 }
 
-const emptyHtml = (text: string) => `<div class="empty"><p>${text}</p><button class="primary" data-add>Добавить полёт</button></div>`;
+const emptyHtml = (text: string) =>
+  `<div class="empty"><p>${text}</p><button class="primary" data-add>${mode().texts.add}</button></div>`;
 
 function listHtml(): string {
-  if (state !== 'ready') return '<div class="empty"><p>Полёты ещё не загружены.</p></div>';
-  if (!flights.length) return emptyHtml('Здесь появятся ваши полёты.');
+  if (!trips().length) return emptyHtml(mode().texts.emptyList);
   const today = todayIso();
-  const list = flights.filter(inYear).sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+  const list = trips().filter(inYear).sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
   return yearsOf(list)
     .map((y) => {
       const items = list.filter((f) => f.date.startsWith(y));
-      return `<section><h2>${y}<small>${items.length} ${word.flights(items.length)}</small></h2>${items.map((f) => {
-        const [a, b] = [places.get(f.from), places.get(f.to)];
-        const details = [f.airline, f.number, f.aircraft, f.cabin && CABINS[f.cabin], f.seat && `место ${f.seat}`].filter(Boolean) as string[];
-        return `<button class="card flight" data-flight="${esc(f.id)}">
-          <span class="line"><strong>${esc(a?.name ?? f.from)} → ${esc(b?.name ?? f.to)}</strong><b>${km(flightKm(f, dict))}</b></span>
+      return `<section><h2>${y}<small>${counted(items.length)}</small></h2>${items.map((f) => {
+        const [a, b] = [places().get(f.from), places().get(f.to)];
+        const details = mode().details(f).filter(Boolean).join(' · ');
+        const about = modeId === 'train' && !f.km ? '≈\u00a0' : '';
+        return `<button class="card trip" data-trip="${esc(f.id)}">
+          <span class="line"><strong>${esc(a?.name ?? f.from)} → ${esc(b?.name ?? f.to)}</strong><b>${about}${km(tripKm(f, dict()))}</b></span>
           <span class="muted">${dateLabel(f.date)}${isPlanned(f, today) ? '<i class="badge">предстоит</i>' : ''}</span>
-          ${details.length ? `<span class="muted">${esc(details.join(' · '))}</span>` : ''}</button>`;
+          ${details ? `<span class="muted">${esc(details)}</span>` : ''}</button>`;
       }).join('')}</section>`;
     })
     .join('');
@@ -132,48 +169,42 @@ const tile = (value: string, label: string) => `<div class="tile"><strong>${valu
 
 function chartHtml(buckets: Bucket[]): string {
   const max = Math.max(...buckets.map((b) => b[metric]), 1);
-  const label = (b: Bucket) => `${b.full}: ${km(b.km)}, ${b.flights} ${word.flights(b.flights)}`;
-  const last = [...buckets].reverse().find((b) => b.flights) ?? buckets[0];
+  const label = (b: Bucket) => `${b.full}: ${km(b.km)}, ${counted(b.trips)}`;
+  const last = [...buckets].reverse().find((b) => b.trips) ?? buckets[0];
   return `<section class="card"><div class="card-head"><h2>${year ? 'По месяцам' : 'По годам'}</h2>
-    <div class="switch"><button data-metric="km" aria-pressed="${metric === 'km'}">Километры</button><button data-metric="flights" aria-pressed="${metric === 'flights'}">Полёты</button></div></div>
+    <div class="switch"><button data-metric="km" aria-pressed="${metric === 'km'}">Километры</button><button data-metric="trips" aria-pressed="${metric === 'trips'}">${mode().texts.list}</button></div></div>
     <p class="readout" aria-live="polite">${label(last)}</p>
     <div class="chart">${buckets.map((b) =>
       `<button class="bar" data-label="${label(b)}" aria-label="${label(b)}" aria-pressed="${b === last}"><span class="track"><i style="height:${b[metric] ? Math.max((b[metric] / max) * 100, 2) : 0}%"></i></span><em>${b.label}</em></button>`,
     ).join('')}</div></section>`;
 }
 
-const topHtml = (title: string, items: Count[]) =>
-  items.length
-    ? `<section class="card"><h2>${title}</h2>${items.slice(0, 5).map((i) =>
-        `<div class="top"><span>${esc(i.name)}</span><b>${i.count}</b><i style="width:${(i.count / items[0].count) * 100}%"></i></div>`).join('')}</section>`
-    : '';
-
-function compareHtml(s: Stats): string {
-  const loops = s.km / EARTH_KM;
-  const moon = (s.km / MOON_KM) * 100;
-  const row = (icon: string, text: string, part: number) =>
-    `<div class="compare"><span aria-hidden="true">${icon}</span><div><p>${text}</p><div class="meter"><i style="width:${Math.min(part, 1) * 100}%"></i></div></div></div>`;
-  return `<section class="card"><h2>Много это или мало</h2>
-    ${row('🌍', loops >= 1 ? `<b>${num(loops, 1)}</b> витка вокруг Земли` : `<b>${num(loops * 100, 0)}%</b> витка вокруг Земли`, loops >= 1 ? loops % 1 || 1 : loops)}
-    ${row('🌙', moon >= 100 ? `<b>${num(moon / 100, 1)}</b> пути до Луны` : `<b>${num(moon, 1)}%</b> пути до Луны`, moon / 100)}
-    ${row('⏱', `<b>${duration(s.hours)}</b> в воздухе, это ${num(s.hours / 24, 1)} суток`, s.hours / 168)}
-    <p class="note">Время примерное: считается по расстоянию.</p></section>`;
+function topHtml(title: string, values: (string | undefined)[]): string {
+  const items = tally(values);
+  if (!items.length) return '';
+  return `<section class="card"><h2>${title}</h2>${items.slice(0, 5).map((i) =>
+    `<div class="top"><span>${esc(i.name)}</span><b>${i.count}</b><i style="width:${(i.count / items[0].count) * 100}%"></i></div>`).join('')}</section>`;
 }
 
+const compareHtml = (rows: Comparison[], note: string) => `<section class="card"><h2>Много это или мало</h2>${rows
+  .map((r) => `<div class="compare"><span aria-hidden="true">${r.icon}</span><div><p>${r.html}</p><div class="meter"><i style="width:${Math.min(r.part, 1) * 100}%"></i></div></div></div>`)
+  .join('')}<p class="note">${note}</p></section>`;
+
 function statsHtml(): string {
-  if (state !== 'ready') return '<div class="empty"><p>Полёты ещё не загружены.</p></div>';
-  const all = past();
-  if (!all.length) return emptyHtml(flights.length ? 'Статистика появится после первого состоявшегося полёта.' : 'Статистика появится после первого полёта.');
-  const s = computeStats(all, year, dict);
-  const longest = Math.max(0, ...all.map((f) => flightKm(f, dict)));
-  if (!s.flights) return `<div class="empty"><p>В ${year} году ещё не было состоявшихся полётов.</p></div>`;
+  const { texts } = mode();
+  const all = pastOf(trips());
+  if (!all.length) return emptyHtml(trips().length ? texts.futureOnly : texts.emptyStats);
+  const s = computeStats(all, year, dict());
+  if (!s.trips) return `<div class="empty"><p>За ${year} год пока ничего нет: все поездки ещё впереди.</p></div>`;
+  const shown = all.filter(inYear);
+  const longest = Math.max(0, ...all.map((f) => tripKm(f, dict())));
   const names = s.countries
     .map((c) => ({ c, name: countries.get(c)?.name ?? c }))
     .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
-  const awards = achievements(year ? computeStats(all, null, dict) : s, longest);
+  const awards = mode().achievements(year ? computeStats(all, null, dict()) : s, longest);
   const done = awards.filter((a) => a.value >= a.goal).length;
   return `
-    <section class="hero"><strong>${km(s.km)}</strong><span>${s.flights} ${word.flights(s.flights)} ${year ? `за ${year} год` : 'за всё время'}</span></section>
+    <section class="hero"><strong>${km(s.km)}</strong><span>${counted(s.trips)} ${year ? `за ${year} год` : 'за всё время'}</span></section>
     <div class="tiles">
       ${tile(num(s.cities.length), word.cities(s.cities.length))}
       ${tile(num(s.countriesCounted), word.countries(s.countriesCounted))}
@@ -181,13 +212,11 @@ function statsHtml(): string {
       ${tile(`${num((s.countriesCounted / WORLD_COUNTRIES) * 100, 1)}%`, 'стран мира')}
     </div>
     ${chartHtml(s.buckets)}
-    ${compareHtml(s)}
+    ${compareHtml(mode().comparisons(s), texts.note)}
     <section class="card"><h2>География</h2>
       <p class="muted">${s.continents.map((c) => CONTINENTS[c]).join(', ')}</p>
       <div class="flags">${names.map(({ c, name }) => `<span>${flag(c)} ${esc(name)}</span>`).join('')}</div></section>
-    ${topHtml('Авиакомпании', s.airlines)}
-    ${topHtml('Самолёты', s.aircraft)}
-    ${topHtml('Класс обслуживания', s.cabins.map((c) => ({ ...c, name: CABINS[c.name as Cabin] ?? c.name })))}
+    ${mode().tops.map((t) => topHtml(t.title, shown.map(t.value))).join('')}
     <section class="card"><div class="card-head"><h2>Достижения за всё время</h2><span class="muted">${done} из ${awards.length}</span></div>
       <div class="awards">${awards.map((a) => {
         const ok = a.value >= a.goal;
@@ -196,32 +225,57 @@ function statsHtml(): string {
       }).join('')}</div></section>`;
 }
 
+/** Кнопка «Назад» в Telegram: форма → раздел → карта → стартовый экран. */
+const updateBack = () => setBack(!modeId ? null : tab === 'map' ? goHome : () => go('map'));
+
 function go(next: Tab) {
   tab = next;
   haptic.tap();
   render();
   $('page').scrollTop = 0;
-  setBack(tab === 'map' ? null : () => go('map'));
+  updateBack();
+}
+
+function goHome() {
+  modeId = null;
+  tab = 'map';
+  year = null;
+  haptic.tap();
+  render();
+  globe.setInsets(90, innerHeight * 0.4);
+  globe.setIdle(true);
+  updateBack();
+}
+
+function enter(next: ModeId) {
+  modeId = next;
+  globe.setLook(mode().color, next, mode().maxZoom);
+  globe.setIdle(false);
+  go('map');
+  measure();
+  globe.overview();
 }
 
 function closeForm() {
   $('form-root').innerHTML = '';
-  setBack(tab === 'map' ? null : () => go('map'));
+  updateBack();
 }
 
-function showForm(flight?: Flight) {
-  const recent = [...new Set([...flights].sort((a, b) => b.date.localeCompare(a.date)).flatMap((f) => [f.to, f.from]))]
-    .map((c) => places.get(c)).filter((p): p is Place => Boolean(p)).slice(0, 5);
+function showForm(trip?: Trip) {
+  if (!modeId || !directories) return;
+  const id = modeId;
+  const recent = [...new Set([...trips()].sort((a, b) => b.date.localeCompare(a.date)).flatMap((f) => [f.to, f.from]))]
+    .map((c) => places().get(c)).filter((p): p is Place => Boolean(p)).slice(0, 5);
   setBack(closeForm);
   openForm($('form-root'), {
-    flight, recent, onClose: closeForm,
+    mode: mode(), directory: directories[id], trip, recent, onClose: closeForm,
     onSave: async (f) => {
-      await saveFlight(f);
-      flights = [...flights.filter((x) => x.id !== f.id), f];
+      await saveTrip(id, f);
+      store[id] = [...store[id].filter((x) => x.id !== f.id), f];
       haptic.success();
       closeForm();
       if (year && !f.date.startsWith(year)) year = null;
-      if (flight) {
+      if (trip) {
         render();
         toast('Изменения сохранены');
         return;
@@ -231,12 +285,12 @@ function showForm(flight?: Flight) {
       if (route) globe.playRoute(route);
     },
     onDelete: async (f) => {
-      if (!(await confirmDialog('Удалить этот полёт?'))) return;
-      await deleteFlight(f.id);
-      flights = flights.filter((x) => x.id !== f.id);
+      if (!(await confirmDialog(mode().texts.removeAsk))) return;
+      await deleteTrip(id, f.id);
+      store[id] = store[id].filter((x) => x.id !== f.id);
       closeForm();
       render();
-      toast('Полёт удалён');
+      toast(mode().texts.removed);
     },
   });
 }
@@ -245,11 +299,13 @@ document.addEventListener('click', (e) => {
   const b = (e.target as HTMLElement).closest('button');
   if (!b) return;
   const d = b.dataset;
-  if (d.tab) go(d.tab as Tab);
+  if (d.mode) enter(d.mode as ModeId);
+  else if (b.id === 'home') goHome();
+  else if (d.tab) go(d.tab as Tab);
   else if (d.goto) go(d.goto as Tab);
-  else if (b.id === 'add' || 'add' in d) { if (state === 'ready') showForm(); }
+  else if (b.id === 'add' || 'add' in d) showForm();
   else if ('retry' in d) start();
-  else if (d.flight) showForm(flights.find((f) => f.id === d.flight));
+  else if (d.trip) showForm(trips().find((f) => f.id === d.trip));
   else if (d.year !== undefined) {
     year = d.year || null;
     haptic.tap();
@@ -268,10 +324,11 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && $('form-root').childElementCount) closeForm();
 });
 
-const measure = () => {
-  if (tab !== 'map') return;
-  globe.setInsets($('top').getBoundingClientRect().bottom + 8, innerHeight - $('summary').getBoundingClientRect().top + 8);
-};
+function measure() {
+  if (!modeId) globe.setInsets(90, innerHeight * 0.4);
+  else if (tab === 'map')
+    globe.setInsets($('top').getBoundingClientRect().bottom + 8, innerHeight - $('summary').getBoundingClientRect().top + 8);
+}
 const watcher = new ResizeObserver(measure);
 watcher.observe($('top'));
 watcher.observe($('summary'));
@@ -281,12 +338,14 @@ async function start() {
   state = 'loading';
   render();
   try {
-    flights = await loadFlights();
+    const [loaded, trainDirectory] = await Promise.all([loadTrips(), loadTrainDirectory()]);
+    store = loaded;
+    directories = { plane: planeDirectory, train: trainDirectory };
     state = 'ready';
   } catch {
     state = 'error';
   }
   render();
-  globe.overview();
 }
+goHome();
 start();
