@@ -54,20 +54,28 @@ function toast(text: string) {
   toastTimer = window.setTimeout(() => el.classList.remove('on'), 2600);
 }
 
-const toRoute = (f: Trip): Route | null => {
-  const from = places().get(f.from);
-  const to = places().get(f.to);
+const toRoute = (f: Trip, id: ModeId = mode().id): Route | null => {
+  const from = placesOf(id).get(f.from);
+  const to = placesOf(id).get(f.to);
   return from && to ? { from, to, planned: isPlanned(f, todayIso()) } : null;
 };
 
+/** В разделе показываем его маршруты за выбранный период, на главном экране все маршруты обоих разделов. */
 function updateGlobe() {
+  const routes: Route[] = [];
   const visited = new Set<string>();
-  for (const f of pastOf(trips()).filter(inYear))
-    for (const c of [f.from, f.to]) {
-      const iso = countries.get(places().get(c)?.country ?? '')?.isoNum;
-      if (iso) visited.add(iso);
+  for (const id of modeId ? [modeId] : (['plane', 'train'] as const))
+    for (const f of store[id].filter(inYear)) {
+      const route = toRoute(f, id);
+      if (!route) continue;
+      routes.push(modeId ? route : { ...route, color: MODES[id].color, flip: id === 'train' });
+      if (route.planned) continue;
+      for (const place of [route.from, route.to]) {
+        const iso = countries.get(place.country)?.isoNum;
+        if (iso) visited.add(iso);
+      }
     }
-  globe.setData(trips().filter(inYear).map(toRoute).filter((r): r is Route => r !== null), visited);
+  globe.setData(routes, visited);
 }
 
 const ICONS: Record<ModeId, string> = {
@@ -236,6 +244,13 @@ function go(next: Tab) {
   updateBack();
 }
 
+/** Главный экран: планета целиком, повёрнутая к маршрутам. */
+function showAll() {
+  globe.setLook(MODES.plane.color, 'plane', 1);
+  globe.setIdle(true);
+  globe.overview();
+}
+
 function goHome() {
   modeId = null;
   tab = 'map';
@@ -243,7 +258,7 @@ function goHome() {
   haptic.tap();
   render();
   globe.setInsets(90, innerHeight * 0.4);
-  globe.setIdle(true);
+  showAll();
   updateBack();
 }
 
@@ -346,6 +361,7 @@ async function start() {
     state = 'error';
   }
   render();
+  if (!modeId) showAll();
 }
 goHome();
 start();

@@ -5,7 +5,15 @@ import low from 'world-atlas/countries-110m.json';
 import detailedUrl from 'world-atlas/countries-50m.json?url';
 import type { Place } from './types.ts';
 
-export interface Route { from: Place; to: Place; planned: boolean }
+export interface Route {
+  from: Place;
+  to: Place;
+  planned: boolean;
+  /** Цвет линии «r,g,b», по умолчанию цвет раздела. */
+  color?: string;
+  /** Выгнуть линию в другую сторону, чтобы полёт и поезд между теми же городами не слились. */
+  flip?: boolean;
+}
 
 interface World { all: FeatureCollection; borders: MultiLineString }
 type LonLat = [number, number];
@@ -26,13 +34,13 @@ const RAD = Math.PI / 180;
  * Линия маршрута: дуга большого круга, слегка выгнутая к югу, чтобы маршрут читался как полёт.
  * Это только рисунок, километры считаются по кратчайшему пути.
  */
-function routePoint(from: LonLat, to: LonLat): (t: number) => LonLat {
+function routePoint(from: LonLat, to: LonLat, flip = false): (t: number) => LonLat {
   const vec = ([lon, lat]: LonLat) =>
     [Math.cos(lat * RAD) * Math.cos(lon * RAD), Math.cos(lat * RAD) * Math.sin(lon * RAD), Math.sin(lat * RAD)];
   const [a, b] = [vec(from), vec(to)];
   let n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
   const length = Math.hypot(...n) || 1;
-  const side = n[2] > 0 ? -1 : 1;
+  const side = n[2] > 0 !== flip ? -1 : 1;
   n = n.map((v) => (v / length) * side);
   const bend = Math.min(geoDistance(from, to) * 0.13, 0.2);
   const base = geoInterpolate(from, to);
@@ -43,7 +51,7 @@ function routePoint(from: LonLat, to: LonLat): (t: number) => LonLat {
   };
 }
 const routeLine = (r: Route, end = 1): LonLat[] => {
-  const point = routePoint(at(r.from), at(r.to));
+  const point = routePoint(at(r.from), at(r.to), r.flip);
   return Array.from({ length: 41 }, (_, i) => point((i / 40) * end));
 };
 
@@ -61,6 +69,8 @@ export class Globe {
   /** Цвет линий как «r,g,b» и значок, который едет по новому маршруту. */
   private look = { color: '43,140,255', icon: 'plane' as 'plane' | 'train', maxZoom: 1 };
   private idle = false;
+  /** Планету можно вращать и приближать, но булавки не нажимаются. */
+  private viewOnly = false;
   private slowFrames = 0;
   private width = 0;
   private height = 0;
@@ -107,8 +117,12 @@ export class Globe {
 
   /** На стартовом экране планета медленно вращается сама. */
   setIdle(idle: boolean) {
+    this.viewOnly = idle;
     this.idle = idle && !this.calm;
-    if (idle) this.flyTo([this.center[0], 30], 1, 600);
+    if (idle) {
+      this.select(null);
+      this.flyTo([this.center[0], 30], 1, 600);
+    }
     this.redraw();
   }
 
@@ -128,7 +142,10 @@ export class Globe {
       pins.set(r.to.code, r.to);
     }
     this.routes = [...unique.values()].map((r) => ({ ...r, line: routeLine(r) }));
-    this.pins = [...pins.values()];
+    // На общей карте один город может прийти из двух справочников: оставляем одну булавку.
+    this.pins = [...pins.values()].filter(
+      (p, i, all) => !all.slice(0, i).some((q) => q.name === p.name && geoDistance(at(p), at(q)) < 0.01),
+    );
     this.visited = visited;
     if (this.selected && !pins.has(this.selected)) this.select(null);
     this.redraw();
@@ -209,6 +226,7 @@ export class Globe {
       el.setPointerCapture(e.pointerId);
       this.pointers.set(e.pointerId, [e.clientX, e.clientY]);
       this.flight = null;
+      this.idle = false;
       this.velocity = [0, 0];
       if (this.pointers.size === 1) this.dragged = 0;
       if (this.pointers.size === 2) {
@@ -244,7 +262,7 @@ export class Globe {
       if (!this.pointers.delete(e.pointerId)) return;
       if (this.pointers.size) return;
       this.moving = false;
-      if (e.type === 'pointerup' && this.dragged < 6) this.pick(e);
+      if (e.type === 'pointerup' && this.dragged < 6 && !this.viewOnly) this.pick(e);
       if (performance.now() - this.lastMove > 60 || this.dragged < 6 || this.calm) this.velocity = [0, 0];
       this.redraw();
     };
@@ -253,6 +271,7 @@ export class Globe {
     el.addEventListener('wheel', (e) => {
       e.preventDefault();
       this.flight = null;
+      this.idle = false;
       this.zoom = clamp(this.zoom * Math.exp(-e.deltaY * 0.002), MIN_ZOOM, MAX_ZOOM);
       this.redraw();
     }, { passive: false });
@@ -402,30 +421,32 @@ export class Globe {
     const { ctx } = this;
     const same = (a: Route, b: Route) =>
       [a.from.code, a.to.code].sort().join() === [b.from.code, b.to.code].sort().join();
-    const lines = (planned: boolean): MultiLineString => ({
+    const lines = (planned: boolean, color?: string): MultiLineString => ({
       type: 'MultiLineString',
       coordinates: this.routes
-        .filter((x) => x.planned === planned && !(this.drawing && same(x, this.drawing.route)))
+        .filter((x) => x.planned === planned && x.color === color && !(this.drawing && same(x, this.drawing.route)))
         .map((x) => x.line),
     });
-    const stroke = (g: MultiLineString, dash: number[]) => {
+    const stroke = (g: MultiLineString, dash: number[], color = this.look.color) => {
       if (!g.coordinates.length) return;
       ctx.beginPath();
       path(g);
       ctx.setLineDash([]);
-      ctx.strokeStyle = `rgba(${this.look.color},.22)`;
+      ctx.strokeStyle = `rgba(${color},.22)`;
       ctx.lineWidth = 8;
       ctx.stroke();
       ctx.setLineDash(dash);
-      ctx.strokeStyle = `rgb(${this.look.color})`;
+      ctx.strokeStyle = `rgb(${color})`;
       ctx.lineWidth = 2.6;
       ctx.stroke();
       ctx.setLineDash([]);
     };
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    stroke(lines(false), []);
-    stroke(lines(true), [2, 7]);
+    for (const color of new Set(this.routes.map((x) => x.color))) {
+      stroke(lines(false, color), [], color);
+      stroke(lines(true, color), [2, 7], color);
+    }
 
     if (this.drawing) {
       const { route, start, ms } = this.drawing;
